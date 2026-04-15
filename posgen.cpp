@@ -2,7 +2,6 @@
 #include <thread>
 #include <atomic>
 #include <iostream>
-#include <fstream>
 #include <vector>
 #include <algorithm>
 #include "imgui.h"
@@ -15,7 +14,6 @@
 
 // Global variables
 Profiler profiler;
-// std::ofstream logFile("motion_log.txt", std::ios::app); // append mode
 std::atomic<bool> is_running{false};
 std::atomic<double> deltaTime{0.0};
 unsigned int cycle_time_us = 100'000; // 100 ms default
@@ -35,45 +33,19 @@ constexpr int WINDOW_HEIGHT = 800;
 std::random_device rd;
 std::mt19937 gen(rd());
 std::uniform_real_distribution<double> posDist(-10.0, 10.0);
-std::uniform_int_distribution<int> velDist(1, 30);
-std::uniform_int_distribution<int> accDist(30, 500);
-std::uniform_int_distribution<int> jerkDist(300, 1000);
 
-// void write_log(std::string reason)
-// {
+// Random delay between motions (milliseconds)
+std::uniform_int_distribution<int> delayDist(100, 3000);
 
-//     if (logFile.is_open())
-//     {
-//         logFile << "==================== MOTION LOG ====================\n";
-//         logFile << "Log Reason: " << reason << "\n";
-//         logFile << "CurrentPosition: " << profiler.CurrentPosition
-//                 << " | CurrentAcceleration: " << profiler.CurrentAcceleration << "\n";
-        
-//         logFile << "Target Position: " << profiler.TargetPosition << "\n";
-//         logFile << "maxVelocity: " << profiler.MaxVelocity
-//                 << " | maxAcceleration: " << profiler.MaxAcceleration
-//                 << " | maxDeceleration: " << profiler.MaxDeceleration
-//                 << " | Jerk: " << profiler.Jerk << "\n";
+// Constrained random parameter ranges
+// Hierarchy: vel <= min(acc, decc) <= jerk
+static double rnd_jerk_min = 300.0, rnd_jerk_max = 1000.0;
+static double rnd_acc_min = 30.0;   // max capped by jerk
+static double rnd_decc_min = 30.0;  // max capped by jerk
+static double rnd_vel_min = 1.0;    // max capped by min(acc, decc)
+static double rnd_pos_min = -10.0, rnd_pos_max = 10.0;
+static int rnd_delay_min = 100, rnd_delay_max = 3000;
 
-//         logFile << "-- Time Parameters --\n";
-//         logFile << "t11: " << profiler.t11 << ", t12: " << profiler.t12 << ", t13: " << profiler.t13 << "\n";
-//         logFile << "t21: " << profiler.t21 << ", t22: " << profiler.t22 << ", t23: " << profiler.t23 << "\n";
-
-//         logFile << "-- Position Distances --\n";
-//         logFile << "x11: " << profiler.x11 << ", x12: " << profiler.x12 << ", x13: " << profiler.x13 << "\n";
-//         logFile << "x21: " << profiler.x21 << ", x22: " << profiler.x22 << ", x23: " << profiler.x23 << "\n";
-
-//         logFile << "-- Velocity Values --\n";
-//         logFile << "v11: " << profiler.v11 << ", v12: " << profiler.v12 << ", v13: " << profiler.v13 << "\n";
-//         logFile << "v21: " << profiler.v21 << ", v22: " << profiler.v22 << ", v23: " << profiler.v23 << "\n";
-
-//         logFile << "-- Acceleration Values --\n";
-//         logFile << "a11: " << profiler.a11 << ", a12: " << profiler.a12 << ", a13: " << profiler.a13 << "\n";
-//         logFile << "a21: " << profiler.a21 << ", a22: " << profiler.a22 << ", a23: " << profiler.a23 << "\n";
-
-//         logFile << "====================================================\n\n";
-//     }
-// }
 
 // Function to calculate plot bounds based on input parameters
 void calculatePlotBounds(double &pos_min, double &pos_max,
@@ -230,7 +202,6 @@ void stopMotion()
 {
     is_running = false;
     profiler.stage = 0;
-    // logFile.close();
     std::cout << "Motion stopped" << std::endl;
 }
 
@@ -251,82 +222,59 @@ void resetData()
 
 void randomizeParameters()
 {
-    if (profiler.stage == 0 && is_running)
-    {
-        usleep(20000); 
-        resetData();
-        profiler.TargetPosition = posDist(gen);
-        profiler.MaxVelocity = velDist(gen);
-        profiler.MaxAcceleration = accDist(gen);
-        profiler.MaxDeceleration = accDist(gen);
-        profiler.Jerk = jerkDist(gen);
+    // Random delay then trigger new motion regardless of current state
+    int delay_ms = std::uniform_int_distribution<int>(rnd_delay_min, rnd_delay_max)(gen);
+    std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
 
+    if (!is_running) return;
 
-        profiler.TargetDistance = std::fabs(profiler.TargetPosition - profiler.CurrentPosition);
-        profiler.direction = (profiler.TargetPosition - profiler.CurrentPosition < 0) ? -1 : 1;
-        profiler.CalculatePositionProfile();
-        profiler.begin = std::chrono::high_resolution_clock::now();
-        profiler.stage = 10;
-        // prev_cycle_time = 0.0;
-        // deltaTime = 0.0;
-    }
+    // Generate constrained random parameters: vel <= min(acc, decc) <= jerk
+    double jerk = std::uniform_real_distribution<double>(rnd_jerk_min, rnd_jerk_max)(gen);
+    double acc_max_val = jerk * 0.8;
+    double acc = std::uniform_real_distribution<double>(rnd_acc_min, std::max(rnd_acc_min, acc_max_val))(gen);
+    double decc = std::uniform_real_distribution<double>(rnd_decc_min, std::max(rnd_decc_min, acc_max_val))(gen);
+    double vel_max_val = std::min(acc, decc);
+    double vel = std::uniform_real_distribution<double>(rnd_vel_min, std::max(rnd_vel_min, vel_max_val))(gen);
 
+    profiler.Jerk = jerk;
+    profiler.MaxAcceleration = acc;
+    profiler.MaxDeceleration = decc;
+    profiler.MaxVelocity = vel;
+    profiler.TargetPosition = std::uniform_real_distribution<double>(rnd_pos_min, rnd_pos_max)(gen);
 
+    // Start new profile from current state (interrupt if moving)
+    profiler.TargetDistance = std::fabs(profiler.TargetPosition - profiler.CurrentPosition);
+    profiler.direction = (profiler.TargetPosition - profiler.CurrentPosition < 0) ? -1 : 1;
+    profiler.CalculatePositionProfile();
+    profiler.begin = std::chrono::high_resolution_clock::now();
+    prev_cycle_time = 0.0;
+    deltaTime = 0.0;
+    profiler.stage = 10;
 }
 
-// Periodic task - AYRI THREAD'DE ÇALIŞACAK
+// Periodic task - runs in separate thread
 void my_task()
 {
-    if (is_running && profiler.stage != 0)
-    {
+    if (!is_running) return;
+
+    if (profiler.stage != 0)
         positionGenerator();
 
-        // Update data for plotting
-        current_time = (float)prev_cycle_time;
+    // Always record data while running so graphs keep scrolling
+    current_time += (float)(deltaTime.load());
 
-        time_data.push_back(current_time);
-        position_data.push_back((float)profiler.CurrentPosition);
-        velocity_data.push_back((float)profiler.CurrentVelocity);
-        acceleration_data.push_back((float)profiler.CurrentAcceleration);
+    time_data.push_back(current_time);
+    position_data.push_back((float)profiler.CurrentPosition);
+    velocity_data.push_back((float)profiler.CurrentVelocity);
+    acceleration_data.push_back((float)profiler.CurrentAcceleration);
 
-        // Keep data size manageable
-        if (time_data.size() > MAX_DATA_POINTS)
-        {
-            time_data.erase(time_data.begin());
-            position_data.erase(position_data.begin());
-            velocity_data.erase(velocity_data.begin());
-            acceleration_data.erase(acceleration_data.begin());
-        }
-        
-        // if (profiler.stage == 40)
-        // {
-        //     if (profiler.CurrentVelocity > profiler.MaxVelocity)
-        //     {
-        //         write_log("Current velocity exceeded max velocity during cruise phase.");
-        //     }
-        // }
-        // else if (profiler.stage >= 10 && profiler.stage < 40)
-        // {
-        //     if (std::fabs(profiler.CurrentAcceleration) > std::fabs(profiler.MaxAcceleration))
-        //     {
-        //         write_log("Current acceleration exceeded max acceleration/deceleration during motion.");
-        //     }
-        // }
-        // else if (profiler.stage > 40)
-        // {
-        //     if (std::fabs(profiler.CurrentAcceleration) > std::fabs(profiler.MaxDeceleration))
-        //     {
-        //         write_log("Current deceleration exceeded max deceleration during motion.");
-        //     }
-        // }
-        // else
-        // {
-        //     if(fabs(profiler.CurrentPosition) > (profiler.TargetDistance))
-        //     {
-        //         write_log("Current position exceeded target position during motion.");
-        //     }
-        // }
-        
+    // Keep data size manageable
+    if (time_data.size() > MAX_DATA_POINTS)
+    {
+        time_data.erase(time_data.begin());
+        position_data.erase(position_data.begin());
+        velocity_data.erase(velocity_data.begin());
+        acceleration_data.erase(acceleration_data.begin());
     }
 }
 
@@ -348,7 +296,7 @@ void drawReferenceLine(double value, const ImVec4 &color)
 
 int main()
 {
-    // Profiler başlangıç değerleri
+    // Initial profiler values
     profiler.TargetPosition = 7.901;
     profiler.MaxVelocity = 28.000;
     profiler.MaxAcceleration = 77.0;
@@ -361,6 +309,7 @@ int main()
     profiler.stage = 0;
     static std::thread rnd_thread;
     static std::atomic<bool> rnd_thread_active{false};
+
     // Initialize GLFW
     if (!glfwInit())
     {
@@ -411,6 +360,14 @@ int main()
 
     // Setup style
     ImGui::StyleColorsDark();
+    {
+        ImGuiStyle& s = ImGui::GetStyle();
+        s.FrameRounding = 4.0f;
+        s.GrabRounding = 4.0f;
+        s.WindowRounding = 0.0f;
+        s.FramePadding = ImVec2(6, 4);
+        s.ItemSpacing = ImVec2(8, 4);
+    }
 
     // GLSL version detection
     const char *glsl_version = "#version 150";
@@ -458,130 +415,145 @@ int main()
         double pos_min, pos_max, vel_min, vel_max, acc_min, acc_max;
         calculatePlotBounds(pos_min, pos_max, vel_min, vel_max, acc_min, acc_max);
 
-        // Main control window - left side (YENİ YAPIDAKİ MODERN ARAYÜZ)
+        // Main control window - left side
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImVec2(400, WINDOW_HEIGHT));
         if (ImGui::Begin("Control Panel", nullptr,
                          ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoCollapse))
         {
-
-            ImGui::Text("Motion Parameters");
+            // --- Status Bar ---
+            {
+                ImVec4 status_color = is_running ? ImVec4(0.2f, 0.8f, 0.2f, 1.0f) : ImVec4(0.8f, 0.3f, 0.3f, 1.0f);
+                ImGui::PushStyleColor(ImGuiCol_Text, status_color);
+                ImGui::Text("[%s]", is_running ? "RUNNING" : "STOPPED");
+                ImGui::PopStyleColor();
+                ImGui::SameLine();
+                ImGui::Text("Stage: %d  |  Pos: %.3f  Vel: %.3f  Acc: %.3f",
+                    profiler.stage, profiler.CurrentPosition, profiler.CurrentVelocity, profiler.CurrentAcceleration);
+            }
             ImGui::Separator();
 
-            // Input fields
-            ImGui::InputDouble("Target Position", &profiler.TargetPosition, 0.1, 1.0, "%.3f");
-            ImGui::InputDouble("Max Velocity", &profiler.MaxVelocity, 0.1, 1.0, "%.3f");
-            ImGui::InputDouble("Max Acceleration", &profiler.MaxAcceleration, 1.0, 10.0, "%.3f");
-            ImGui::InputDouble("Max Deceleration", &profiler.MaxDeceleration, 1.0, 10.0, "%.3f");
-            ImGui::InputDouble("Jerk", &profiler.Jerk, 10.0, 100.0, "%.3f");
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-
-            // Control buttons
-            if (ImGui::Button("START", ImVec2(120, 40)))
+            // --- Control Buttons ---
             {
-                startMotion();
-            }
-            ImGui::SameLine();
+                float btn_w = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 3) / 4.0f;
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
+                if (ImGui::Button("START", ImVec2(btn_w, 32)))
+                    startMotion();
+                ImGui::PopStyleColor();
 
-            if (ImGui::Button("STOP", ImVec2(120, 40)))
-            {
-                rnd_thread_active = false;
-                stopMotion();
-            }
-
-            ImGui::Spacing();
-            if (ImGui::Button("RANDOMIZE", ImVec2(120, 40)))
-            {
-                // Clear and reopen logfile before starting randomization
-                // logFile.close();
-                // logFile.open("motion_log.txt", std::ios::trunc);
-                // logFile.close();
-                // logFile.open("motion_log.txt", std::ios::app);
-                is_running = true;
-
-                // Toggle background randomizer thread
-                if (!rnd_thread_active.load())
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.2f, 0.2f, 1.0f));
+                if (ImGui::Button("STOP", ImVec2(btn_w, 32)))
                 {
-                    rnd_thread_active = true;
-                    rnd_thread = std::thread([&]()
-                                             {
-                                                 while (rnd_thread_active.load())
-                                                 {
-                                                     randomizeParameters();
-                                                     std::this_thread::sleep_for(std::chrono::milliseconds(500)); // adjust interval as needed
-                                                 }
-                                             });
-                    rnd_thread.detach();
-                }
-                else
-                {
-                    // Stop the background thread loop
                     rnd_thread_active = false;
+                    stopMotion();
                 }
+                ImGui::PopStyleColor();
+
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, rnd_thread_active.load() ? ImVec4(0.8f, 0.5f, 0.1f, 1.0f) : ImVec4(0.3f, 0.4f, 0.7f, 1.0f));
+                if (ImGui::Button(rnd_thread_active.load() ? "STOP RND" : "RANDOMIZE", ImVec2(btn_w, 32)))
+                {
+                    if (!rnd_thread_active.load())
+                    {
+                        is_running = true;
+                        rnd_thread_active = true;
+                        rnd_thread = std::thread([&]()
+                        {
+                            while (rnd_thread_active.load())
+                                randomizeParameters();
+                        });
+                        rnd_thread.detach();
+                    }
+                    else
+                    {
+                        rnd_thread_active = false;
+                    }
+                }
+                ImGui::PopStyleColor();
+
+                ImGui::SameLine();
+                if (ImGui::Button("RESET", ImVec2(btn_w, 32)))
+                    resetData();
             }
-            ImGui::SameLine();
-            if (ImGui::Button("RESET DATA", ImVec2(120, 40)))
+            ImGui::Spacing();
+
+            // --- Motion Parameters ---
+            if (ImGui::CollapsingHeader("Motion Parameters", ImGuiTreeNodeFlags_DefaultOpen))
             {
-                resetData();
+                ImGui::PushItemWidth(-1);
+                ImGui::InputDouble("Target Position", &profiler.TargetPosition, 0.1, 1.0, "%.3f");
+                ImGui::InputDouble("Max Velocity", &profiler.MaxVelocity, 0.1, 1.0, "%.3f");
+                ImGui::InputDouble("Max Acceleration", &profiler.MaxAcceleration, 1.0, 10.0, "%.3f");
+                ImGui::InputDouble("Max Deceleration", &profiler.MaxDeceleration, 1.0, 10.0, "%.3f");
+                ImGui::InputDouble("Jerk", &profiler.Jerk, 10.0, 100.0, "%.3f");
+                ImGui::PopItemWidth();
             }
 
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
+            // --- Randomization Settings ---
+            if (ImGui::CollapsingHeader("Randomization Settings"))
+            {
+                ImGui::Text("Constraints: vel <= min(acc,decc) <= jerk");
+                ImGui::Spacing();
 
-            // Status information
-            ImGui::Text("Status: %s", is_running ? "RUNNING" : "STOPPED");
-            ImGui::Text("Stage: %d", profiler.stage);
-            ImGui::Text("Position: %.3f", profiler.CurrentPosition);
-            ImGui::Text("Velocity: %.3f", profiler.CurrentVelocity);
-            ImGui::Text("Acceleration: %.3f", profiler.CurrentAcceleration);
+                ImGui::PushItemWidth(120);
+                ImGui::Text("Position Range:");
+                ImGui::InputDouble("Pos Min", &rnd_pos_min, 0.1, 1.0, "%.1f");
+                ImGui::SameLine();
+                ImGui::InputDouble("Pos Max", &rnd_pos_max, 0.1, 1.0, "%.1f");
 
-            // Show current plot bounds
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Text("Plot Ranges:");
-            ImGui::Text("Position: [%.1f, %.1f]", pos_min, pos_max);
-            ImGui::Text("Velocity: [%.1f, %.1f]", vel_min, vel_max);
-            ImGui::Text("Acceleration: [%.1f, %.1f]", acc_min, acc_max);
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Text("Position time Parameters:");
+                ImGui::Text("Jerk Range:");
+                ImGui::InputDouble("Jerk Min", &rnd_jerk_min, 10.0, 100.0, "%.0f");
+                ImGui::SameLine();
+                ImGui::InputDouble("Jerk Max", &rnd_jerk_max, 10.0, 100.0, "%.0f");
 
-            // Display t11..t23 side-by-side
-            ImGui::Text("t11: %.3f", profiler.t11); ImGui::SameLine(0, 20);
-            ImGui::Text("t12: %.3f", profiler.t12); ImGui::SameLine(0, 20);
-            ImGui::Text("t13: %.3f", profiler.t13);
-            ImGui::Text("t21: %.3f", profiler.t21); ImGui::SameLine(0, 20);
-            ImGui::Text("t22: %.3f", profiler.t22); ImGui::SameLine(0, 20);
-            ImGui::Text("t23: %.3f", profiler.t23);
+                ImGui::Text("Acceleration Min:");
+                ImGui::InputDouble("Acc Min", &rnd_acc_min, 1.0, 10.0, "%.0f");
 
-            ImGui::Text("Position distance Parameters:");
-            ImGui::Text("x11: %.3f", profiler.x11); ImGui::SameLine(0, 20);
-            ImGui::Text("x12: %.3f", profiler.x12); ImGui::SameLine(0, 20);
-            ImGui::Text("x13: %.3f", profiler.x13);
-            ImGui::Text("x21: %.3f", profiler.x21); ImGui::SameLine(0, 20);
-            ImGui::Text("x22: %.3f", profiler.x22); ImGui::SameLine(0, 20);
-            ImGui::Text("x23: %.3f", profiler.x23);
-            ImGui::Text("itogo: %.3f", profiler.x11 + profiler.x12 + profiler.x13 + profiler.x21 + profiler.x22 + profiler.x23);
+                ImGui::Text("Deceleration Min:");
+                ImGui::InputDouble("Decc Min", &rnd_decc_min, 1.0, 10.0, "%.0f");
 
-            ImGui::Text("Velocity Parameters:");
-            ImGui::Text("v11: %.3f", profiler.v11); ImGui::SameLine(0, 20);
-            ImGui::Text("v12: %.3f", profiler.v12); ImGui::SameLine(0, 20);
-            ImGui::Text("v13: %.3f", profiler.v13);
-            ImGui::Text("v21: %.3f", profiler.v21); ImGui::SameLine(0, 20);
-            ImGui::Text("v22: %.3f", profiler.v22); ImGui::SameLine(0, 20);
-            ImGui::Text("v23: %.3f", profiler.v23);
+                ImGui::Text("Velocity Min:");
+                ImGui::InputDouble("Vel Min", &rnd_vel_min, 0.1, 1.0, "%.1f");
 
-            ImGui::Text("Acceleration Parameters:");
-            ImGui::Text("a11: %.3f", profiler.a11); ImGui::SameLine(0, 20);
-            ImGui::Text("a12: %.3f", profiler.a12); ImGui::SameLine(0, 20);
-            ImGui::Text("a13: %.3f", profiler.a13);
-            ImGui::Text("a21: %.3f", profiler.a21); ImGui::SameLine(0, 20);
-            ImGui::Text("a22: %.3f", profiler.a22); ImGui::SameLine(0, 20);
-            ImGui::Text("a23: %.3f", profiler.a23);
+                ImGui::Text("Delay Between Motions (ms):");
+                ImGui::InputInt("Delay Min", &rnd_delay_min, 100, 500);
+                ImGui::SameLine();
+                ImGui::InputInt("Delay Max", &rnd_delay_max, 100, 500);
+                ImGui::PopItemWidth();
+            }
+
+            // --- Profile Details ---
+            if (ImGui::CollapsingHeader("Profile Details"))
+            {
+                if (ImGui::BeginTable("profile_table", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
+                {
+                    ImGui::TableSetupColumn("Phase");
+                    ImGui::TableSetupColumn("Time");
+                    ImGui::TableSetupColumn("Distance");
+                    ImGui::TableSetupColumn("Vel / Acc");
+                    ImGui::TableHeadersRow();
+
+                    auto row = [](const char* label, double t, double x, double v, double a) {
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn(); ImGui::Text("%s", label);
+                        ImGui::TableNextColumn(); ImGui::Text("%.4f", t);
+                        ImGui::TableNextColumn(); ImGui::Text("%.4f", x);
+                        ImGui::TableNextColumn(); ImGui::Text("v=%.3f a=%.3f", v, a);
+                    };
+
+                    row("Jerk+",   profiler.t11, profiler.x11, profiler.v11, profiler.a11);
+                    row("Const A", profiler.t12, profiler.x12, profiler.v12, profiler.a12);
+                    row("Jerk-",   profiler.t13, profiler.x13, profiler.v13, profiler.a13);
+                    row("Jerk-",   profiler.t21, profiler.x21, profiler.v21, profiler.a21);
+                    row("Const D", profiler.t22, profiler.x22, profiler.v22, profiler.a22);
+                    row("Jerk+",   profiler.t23, profiler.x23, profiler.v23, profiler.a23);
+
+                    ImGui::EndTable();
+                }
+                ImGui::Text("Total Distance: %.4f", profiler.x11 + profiler.x12 + profiler.x13 + profiler.x21 + profiler.x22 + profiler.x23);
+            }
 
             ImGui::End();
         }
@@ -607,12 +579,12 @@ int main()
             {
                 ImPlot::SetupAxes("Time (s)", "Position");
                 ImPlot::SetupAxisLimits(ImAxis_X1, time_min, time_max, ImGuiCond_Always);
-                ImPlot::SetupAxisLimits(ImAxis_Y1, pos_min, pos_max, ImGuiCond_Always);
+                ImPlot::SetupAxisLimits(ImAxis_Y1, pos_min, pos_max, ImGuiCond_Once);
+                ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_AutoFit);
                 if (!time_data.empty() && !position_data.empty())
                 {
                     ImPlot::PlotLine("", time_data.data(), position_data.data(), time_data.size());
                 }
-                // Add reference line for target position
                 drawReferenceLine(profiler.TargetPosition, ImVec4(1, 0, 0, 0.5f));
                 ImPlot::EndPlot();
             }
@@ -622,12 +594,12 @@ int main()
             {
                 ImPlot::SetupAxes("Time (s)", "Velocity");
                 ImPlot::SetupAxisLimits(ImAxis_X1, time_min, time_max, ImGuiCond_Always);
-                ImPlot::SetupAxisLimits(ImAxis_Y1, vel_min, vel_max, ImGuiCond_Always);
+                ImPlot::SetupAxisLimits(ImAxis_Y1, vel_min, vel_max, ImGuiCond_Once);
+                ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_AutoFit);
                 if (!time_data.empty() && !velocity_data.empty())
                 {
                     ImPlot::PlotLine("", time_data.data(), velocity_data.data(), time_data.size());
                 }
-                // Add reference line for max velocity
                 drawReferenceLine(profiler.MaxVelocity, ImVec4(1, 0, 0, 0.5f));
                 ImPlot::EndPlot();
             }
@@ -637,12 +609,12 @@ int main()
             {
                 ImPlot::SetupAxes("Time (s)", "Acceleration");
                 ImPlot::SetupAxisLimits(ImAxis_X1, time_min, time_max, ImGuiCond_Always);
-                ImPlot::SetupAxisLimits(ImAxis_Y1, acc_min, acc_max, ImGuiCond_Always);
+                ImPlot::SetupAxisLimits(ImAxis_Y1, acc_min, acc_max, ImGuiCond_Once);
+                ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_AutoFit);
                 if (!time_data.empty() && !acceleration_data.empty())
                 {
                     ImPlot::PlotLine("", time_data.data(), acceleration_data.data(), time_data.size());
                 }
-                // Add reference lines for max acceleration and deceleration
                 drawReferenceLine(profiler.MaxAcceleration, ImVec4(1, 0, 0, 0.5f));
                 drawReferenceLine(-profiler.MaxDeceleration, ImVec4(0, 1, 0, 0.5f));
                 ImPlot::EndPlot();
